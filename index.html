@@ -3432,9 +3432,19 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         if(bySorted[s]===undefined) bySorted[s]=id;
         else if(bySorted[s]!==id) bySorted[s]=null;
       });
+      // Two people on the team can share a name (a father and son, say — one of them
+      // shown as "Jr."). The report only carries the name, so a name that fits more than
+      // one account is never guessed at: the line is left uncredited and the owner picks
+      // who sold it in the preview. This check beats any saved name mapping.
+      const SUFFIX=/^(jr|sr|ii|iii|iv)$/;
+      const baseKey=v=>nameKey(v).replace(/[.,]/g,' ').split(' ').filter(w=>w&&!SUFFIX.test(w)).sort().join(' ');
+      const byBase={};
+      Object.entries(state.profiles||{}).forEach(([id,p])=>{ const b=baseKey(p.full_name); if(b) (byBase[b]=byBase[b]||new Set()).add(id); });
+      const sharedName=raw=>{ const s=byBase[baseKey(raw)]; return s&&s.size>1?[...s]:null; };
       // Exact spelling first; only then the any-order match.
       const findAgent=raw=>{
         const k=nameKey(raw); if(!k) return '';
+        if(sharedName(raw)) return '';
         if(byName[k]) return byName[k];
         const s=k.split(' ').filter(Boolean).sort().join(' ');
         return bySorted[s]||'';
@@ -3458,7 +3468,8 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         used++;
         const kind=payRowKind(r), who=norm(r.CustomerName)||norm(r.SalesAgentName)||doc, mon=doc.toUpperCase();
         const repName=norm(r.SalesAgentName), matchedAgent=findAgent(repName);
-        if(repName&&!matchedAgent) unknownNames.add(repName);
+        const shared=repName?sharedName(repName):null;
+        if(repName&&!matchedAgent&&!shared) unknownNames.add(repName);
         const rowKind=/^[A-Z]{2}\d{6,}$/.test(mon)?'internet':(digits10(doc).length===10?'wireless':'other');
         const payDate=fileHasPayDate?nearestFriday(xlDate(r.PaymentDate)):fallbackPayDate;
         const prod=norm(r.Product)||norm(r.Program);
@@ -3477,7 +3488,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
           item={agent_name:repName, agent_id:matchedAgent, payment_date:payDate,
             doc_num:rowKind==='wireless'?digits10(doc):doc, customer:norm(r.CustomerName), product:prod,
             kind:rowKind, outcome:kind==='cb'?'chargeback':'paid', amount:norm(r.PaidAmount), risk:'',
-            agentEarned:rowKind!=='wireless'||!isCompanyCut(prod), lineIds:[]};
+            agentEarned:rowKind!=='wireless'||!isCompanyCut(prod), lineIds:[], candidates:shared};
           item.product=bestProduct(item.product,'',rowKind);
           itemsBy.set(itemKey,item); items.push(item);
         }
@@ -3577,9 +3588,36 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     missing.forEach(m=>add(m.doc+' — '+m.who,'not found'));
     (payPlan.unknownNames||[]).forEach(n=>add(n,'name not mapped'));
     if(list.children.length) box.append(list);
+    // Lines whose name fits more than one account and that aren't on the board under
+    // anyone: the owner says who sold each one before anything is saved.
+    const toPick=(payPlan.items||[]).filter(x=>x.candidates&&x.candidates.length&&!x.agent_id);
     const acts=document.createElement('div'); acts.className='po-actions';
-    const go=document.createElement('button'); go.type='button'; go.className='btn btn-primary btn-small'; go.disabled=!(paidN+cbN);
-    go.textContent=paidN+cbN?'Apply to '+(paidN+cbN)+' orders':'Nothing to apply';
+    const go=document.createElement('button'); go.type='button'; go.className='btn btn-primary btn-small';
+    const setGo=()=>{
+      const left=toPick.filter(x=>!x.agent_id).length;
+      go.disabled=!(paidN+cbN)||left>0;
+      go.textContent=left?'Pick who sold '+left+' line'+(left===1?'':'s')+' first':(paidN+cbN?'Apply to '+(paidN+cbN)+' orders':'Nothing to apply');
+    };
+    if(toPick.length){
+      const h=document.createElement('p'); h.className='note'; h.style.margin='12px 0 4px';
+      h.textContent='Who sold these? The name on the report matches more than one person on the team.';
+      box.append(h);
+      const pl=document.createElement('div'); pl.className='pi-list';
+      toPick.forEach(it=>{
+        const r=document.createElement('div'); r.className='pi-row';
+        const a=document.createElement('div');
+        a.textContent=(it.kind==='wireless'?fmtPhone(it.doc_num):it.doc_num)+' — '+(it.customer||'')+' ('+it.agent_name+')';
+        const sel=document.createElement('select');
+        sel.style.cssText='font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px;min-height:36px';
+        sel.setAttribute('aria-label','Who sold '+(it.customer||it.doc_num));
+        const o0=document.createElement('option'); o0.value=''; o0.textContent='Choose…'; sel.append(o0);
+        it.candidates.forEach(id=>{ const o=document.createElement('option'); o.value=id; o.textContent=agentLabel(id); sel.append(o); });
+        sel.onchange=()=>{ it.agent_id=sel.value||''; setGo(); };
+        r.append(a,sel); pl.append(r);
+      });
+      box.append(pl);
+    }
+    setGo();
     go.onclick=async()=>{
       if(!confirm('Mark '+paidN+' paid and '+cbN+' charged back?')) return;
       go.disabled=true; go.textContent='Applying…';

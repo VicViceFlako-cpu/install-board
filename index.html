@@ -1594,7 +1594,23 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     if(!out.window&&!out.selfInstall&&ch.window){ const w=String(ch.window).match(WIN_RE); if(w) out.window=winPair(w); }
     if(!out.saleDate&&ch.saleDate){ const d=findDates(String(ch.saleDate)); if(d.length) out.saleDate=d[0]; }
     if(!out.installDate&&ch.installDate){ const d=findDates(String(ch.installDate)); if(d.length) out.installDate=d[0]; }
+    // A Due Date whose year came through garbled ("12/5/202łł"), or one that lands before the
+    // sale date: keep the month and day, and take the year from the sale date (next year if
+    // that would put the install before the sale). Flagged so the review asks them to check it.
+    out.hasDueLabel=iDue>=0||!!ch.installDate;
+    if(out.hasDueLabel&&(!out.installDate||(out.saleDate&&out.installDate<out.saleDate))){
+      const raw=String(ch.installDate||(iDue>=0?lines[iDue+1]||'':'')).split('\n')[0];
+      const g=guessYear(raw,out.saleDate||todayISO());
+      if(g){ out.installDate=g; out.yearGuessed=true; }
+    }
     return out;
+  }
+  function guessYear(s,ref){
+    const m=/^\s*(\d{1,2})[\/\-.](\d{1,2})(?!\d)/.exec(s||''); if(!m) return '';
+    const y=+String(ref).slice(0,4); if(!y) return '';
+    let d=isoFrom(y,m[1],m[2]); if(!d) return '';
+    if(d<ref) d=isoFrom(y+1,m[1],m[2]);
+    return d;
   }
   const WIN_T='(\\d{1,2})(?::(\\d{2}))?\\s*([AaPp])\\.?\\s*[Mm]\\.?';
   // Separator: a word or dash, or at most one line break — so two unrelated times can't be joined.
@@ -1686,7 +1702,10 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       const v=parseVerizon(text);
       if(v.installDate){
         ensureNames([state.pendingCredit]);
-        openReview([{agentId:state.pendingCredit,agent:'',...v}],{title:'Sale found',hint:'Check the details and fix anything that looks off, then save.',showShot:true});
+        const hint=v.yearGuessed
+          ? 'The year on the Due Date came through garbled, so the install date is set to '+new Date(v.installDate+'T12:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric',year:'numeric'})+'. Check it, then save.'
+          : 'Check the details and fix anything that looks off, then save.';
+        openReview([{agentId:state.pendingCredit,agent:'',...v}],{title:'Sale found',hint,showShot:true});
         return;
       }
       // Say what it did pick up. By far the most common miss is a paste that stops at
@@ -1697,7 +1716,9 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       if(v.mon) got.push('the order number');
       if(v.saleDate) got.push('the sale date');
       const list=got.length<2?(got[0]||''):got.slice(0,-1).join(', ')+' and '+got[got.length-1];
-      const why = v.saleDate
+      const why = v.saleDate&&v.hasDueLabel
+        ? 'Got '+list+', but the Due Date (the install date) came through unreadable. Tap “Enter it by hand”: everything else is already filled in, so you’d only add the install date.'
+        : v.saleDate
         ? 'Got '+list+' — but the copy stops at Order Date. The install date is the Due Date, the next field below it. Scroll down a little and copy the summary again, or tap “Enter it by hand”: everything above is already filled in, so you’d only add the install date.'
         : got.length
           ? 'Got '+list+', but no Order Date or Due Date. Those two are near the bottom of the Order Summary — copy it again from the top, or tap “Enter it by hand”, where what it found is already filled in.'
